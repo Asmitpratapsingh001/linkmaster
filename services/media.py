@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -100,6 +101,22 @@ INSTAGRAM_HOSTS = {"instagram.com", "www.instagram.com", "m.instagram.com"}
 SHORTS_PATH_RE = re.compile(r"^/shorts/[A-Za-z0-9_-]{5,}/?$")
 EMBED_OR_LIVE_RE = re.compile(r"^/(embed|live|v)/[A-Za-z0-9_-]{5,}/?$")
 REEL_PATH_RE = re.compile(r"^/(reel|reels)/[A-Za-z0-9_-]{4,}/?$")
+
+
+def get_cookiefile_path() -> str | None:
+    """Return a cookiefile path from YOUTUBE_COOKIES env var or local ./cookies.txt."""
+    env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
+    if env_cookies:
+        cookie_path = Path("/tmp/cookies.txt") if os.name != "nt" else Path(tempfile.gettempdir()) / "cookies.txt"
+        cookie_path.parent.mkdir(parents=True, exist_ok=True)
+        cookie_path.write_text(env_cookies + "\n", encoding="utf-8")
+        return str(cookie_path)
+
+    local_cookies = BASE_DIR / "cookies.txt"
+    if local_cookies.is_file():
+        return str(local_cookies)
+
+    return None
 
 
 def get_ffmpeg_path() -> str:
@@ -228,6 +245,9 @@ def fetch_media_info(url: str, mode: str) -> dict:
         "extract_flat": False,
         "socket_timeout": 15,
     }
+    cookiefile = get_cookiefile_path()
+    if cookiefile:
+        ydl_opts["cookiefile"] = cookiefile
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
 
@@ -261,6 +281,9 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
         "restrictfilenames": True,
         "socket_timeout": 20,
     }
+    cookiefile = get_cookiefile_path()
+    if cookiefile:
+        base_opts["cookiefile"] = cookiefile
 
     if format_id == "mp4_1080":
         base_opts["format"] = (
