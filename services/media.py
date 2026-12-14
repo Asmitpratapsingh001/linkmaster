@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -103,13 +104,41 @@ EMBED_OR_LIVE_RE = re.compile(r"^/(embed|live|v)/[A-Za-z0-9_-]{5,}/?$")
 REEL_PATH_RE = re.compile(r"^/(reel|reels)/[A-Za-z0-9_-]{4,}/?$")
 
 
+def _json_cookies_to_netscape(raw_json: str) -> str:
+    """Convert browser-exported JSON cookie array into Netscape cookies.txt format."""
+    items = json.loads(raw_json)
+    if not isinstance(items, list):
+        raise ValueError("JSON cookies must be a list of cookie objects.")
+    lines = ["# Netscape HTTP Cookie File"]
+    for c in items:
+        if not isinstance(c, dict):
+            continue
+        domain = str(c.get("domain") or "").strip()
+        name = str(c.get("name") or "").strip()
+        value = str(c.get("value") or "")
+        if not domain or not name:
+            continue
+        include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
+        path = str(c.get("path") or "/")
+        secure = "TRUE" if c.get("secure") else "FALSE"
+        expiry = int(float(c.get("expirationDate") or c.get("expiry") or 0))
+        lines.append(f"{domain}\t{include_subdomains}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
+    return "\n".join(lines) + "\n"
+
+
 def get_cookiefile_path() -> str | None:
     """Return a cookiefile path from YOUTUBE_COOKIES env var or local ./cookies.txt."""
     env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
     if env_cookies:
+        content = env_cookies + "\n"
+        if env_cookies.startswith("["):
+            try:
+                content = _json_cookies_to_netscape(env_cookies)
+            except Exception:
+                pass
         cookie_path = Path("/tmp/cookies.txt") if os.name != "nt" else Path(tempfile.gettempdir()) / "cookies.txt"
         cookie_path.parent.mkdir(parents=True, exist_ok=True)
-        cookie_path.write_text(env_cookies + "\n", encoding="utf-8")
+        cookie_path.write_text(content, encoding="utf-8")
         return str(cookie_path)
 
     local_cookies = BASE_DIR / "cookies.txt"
