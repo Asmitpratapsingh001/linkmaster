@@ -511,6 +511,10 @@ body {
 }
 
 .ad-slot {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 250px;
   border-radius: var(--radius-md);
   overflow: hidden;
   border: 1px solid var(--border);
