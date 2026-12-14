@@ -1,0 +1,233 @@
+"""LinkMaster Flask web application."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import urllib.request
+from urllib.parse import quote, urlparse
+
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
+
+from services.media import (
+    cleanup_stale_downloads,
+    download_to_temp,
+    fetch_media_info,
+    get_ffmpeg_path,
+    is_valid_format_for_mode,
+    validate_url_for_mode,
+)
+from services.tokens import DownloadTokenStore
+
+app = Flask(__name__)
+token_store = DownloadTokenStore()
+
+ALLOWED_THUMBNAIL_SUFFIXES = (
+    ".ytimg.com",
+    ".ggpht.com",
+    ".googleusercontent.com",
+    ".cdninstagram.com",
+    ".fbcdn.net",
+    ".instagram.com",
+)
+
+FALLBACK_THUMBNAIL_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none">
+  <rect width="320" height="180" rx="12" fill="#18181B"/>
+  <circle cx="160" cy="90" r="28" fill="#27272A"/>
+  <path d="M153 78L173 90L153 102V78Z" fill="#A1A1AA"/>
+</svg>"""
+
+
+def _is_allowed_thumbnail_host(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    host = hostname.lower()
+    return any(host == suffix.lstrip(".") or host.endswith(suffix) for suffix in ALLOWED_THUMBNAIL_SUFFIXES)
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/health", methods=["GET"])
+def health():
+    try:
+        ffmpeg_path = get_ffmpeg_path()
+        ffmpeg_ok = True
+    except RuntimeError:
+        ffmpeg_path = None
+        ffmpeg_ok = False
+    return jsonify({"status": "ok", "ffmpeg": ffmpeg_ok, "ffmpeg_path": ffmpeg_path})
+
+
+@app.route("/api/thumbnail", methods=["GET"])
+def thumbnail_proxy():
+    """Proxy external video thumbnails safely so hotlink restrictions never break UI or log console errors."""
+    raw_url = (request.args.get("url") or "").strip()
+    if not raw_url:
+        return Response(FALLBACK_THUMBNAIL_SVG, mimetype="image/svg+xml")
+
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ("http", "https") or not _is_allowed_thumbnail_host(parsed.hostname):
+        return Response(FALLBACK_THUMBNAIL_SVG, mimetype="image/svg+xml")
+
+    req = urllib.request.Request(
+        raw_url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            content_type = resp.headers.get("Content-Type", "image/jpeg")
+            if not content_type.startswith("image/"):
+                return Response(FALLBACK_THUMBNAIL_SVG, mimetype="image/svg+xml")
+            data = resp.read(5 * 1024 * 1024)
+            return Response(data, mimetype=content_type, headers={"Cache-Control": "public, max-age=300"})
+    except Exception:
+        return Response(FALLBACK_THUMBNAIL_SVG, mimetype="image/svg+xml")
+
+
+@app.route("/api/fetch", methods=["POST"])
+def api_fetch():
+    payload = request.get_json(silent=True) or {}
+    url = (payload.get("url") or "").strip()
+    mode = (payload.get("mode") or "").strip()
+
+    valid, error_msg = validate_url_for_mode(url, mode)
+    if not valid:
+        return jsonify({"error": error_msg}), 400
+
+    try:
+        metadata = fetch_media_info(url, mode)
+        return jsonify(metadata), 200
+    except Exception as exc:
+        msg = str(exc).strip() or "Failed to fetch video details. Make sure the link is public and valid."
+        if "Private video" in msg or "login" in msg.lower():
+            msg = "This video appears to be private or requires login."
+        elif "Video unavailable" in msg:
+            msg = "This video is unavailable."
+        return jsonify({"error": msg}), 422
+
+
+@app.route("/api/download/init", methods=["POST"])
+def api_download_init():
+    """Issue a short-lived token locked for 10 seconds to enforce the unskippable ad gate."""
+    payload = request.get_json(silent=True) or {}
+    url = (payload.get("url") or "").strip()
+    mode = (payload.get("mode") or "").strip()
+    format_id = (payload.get("format_id") or "").strip()
+    title = (payload.get("title") or "").strip()
+
+    valid, error_msg = validate_url_for_mode(url, mode)
+    if not valid:
+        return jsonify({"error": error_msg}), 400
+
+    if not is_valid_format_for_mode(mode, format_id):
+        return jsonify({"error": "Invalid format selected for this tab."}), 400
+
+    issued = token_store.issue(url=url, mode=mode, format_id=format_id, title=title)
+    return jsonify(issued), 200
+
+
+@app.route("/api/download/prepare", methods=["POST"])
+def api_download_prepare():
+    """Prepare the merged file on the server ONLY after the 10-second ad gate has elapsed."""
+    payload = request.get_json(silent=True) or {}
+    token = (payload.get("token") or "").strip()
+
+    ok, entry, err_payload, status_code = token_store.check_unlocked(token)
+    if not ok or entry is None:
+        return jsonify(err_payload), status_code
+
+    with entry.lock:
+        if entry.prepared_file and os.path.isfile(entry.prepared_file):
+            return jsonify(
+                {
+                    "ready": True,
+                    "download_url": f"/api/download?token={quote(token)}",
+                    "filename": entry.prepared_filename,
+                }
+            ), 200
+
+        try:
+            job_dir, file_path, filename, mimetype = download_to_temp(
+                url=entry.url,
+                mode=entry.mode,
+                format_id=entry.format_id,
+                title_hint=entry.title,
+            )
+            entry.prepared_dir = job_dir
+            entry.prepared_file = file_path
+            entry.prepared_filename = filename
+            entry.prepared_mimetype = mimetype
+            return jsonify(
+                {
+                    "ready": True,
+                    "download_url": f"/api/download?token={quote(token)}",
+                    "filename": filename,
+                }
+            ), 200
+        except Exception as exc:
+            return jsonify({"error": f"Failed to prepare download: {exc}"}), 500
+
+
+@app.route("/api/download", methods=["GET"])
+def api_download():
+    """Stream the prepared media file after verifying the 10s ad gate, then immediately delete temp files."""
+    token = (request.args.get("token") or "").strip()
+    ok, entry, err_payload, status_code = token_store.check_unlocked(token)
+    if not ok or entry is None:
+        return jsonify(err_payload), status_code
+
+    with entry.lock:
+        if entry.uses >= token_store.max_uses:
+            return jsonify({"error": "Download token has already been used."}), 403
+
+        if entry.prepared_file and os.path.isfile(entry.prepared_file):
+            job_dir = entry.prepared_dir
+            file_path = entry.prepared_file
+            filename = entry.prepared_filename or "linkmaster_media.mp4"
+            mimetype = entry.prepared_mimetype or "application/octet-stream"
+            entry.prepared_dir = None
+            entry.prepared_file = None
+        else:
+            try:
+                job_dir, file_path, filename, mimetype = download_to_temp(
+                    url=entry.url,
+                    mode=entry.mode,
+                    format_id=entry.format_id,
+                    title_hint=entry.title,
+                )
+            except Exception as exc:
+                return jsonify({"error": f"Failed to process media: {exc}"}), 500
+
+        entry.uses += 1
+
+    file_size = os.path.getsize(file_path)
+
+    def stream_and_cleanup():
+        try:
+            with open(file_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    yield chunk
+        finally:
+            if job_dir:
+                shutil.rmtree(job_dir, ignore_errors=True)
+
+    encoded_name = quote(filename)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"; filename*=UTF-8\'\'{encoded_name}',
+        "Content-Length": str(file_size),
+        "Cache-Control": "no-store",
+    }
+    return Response(stream_with_context(stream_and_cleanup()), mimetype=mimetype, headers=headers)
+
+
+cleanup_stale_downloads()
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

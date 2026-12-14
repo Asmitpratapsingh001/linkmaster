@@ -1,0 +1,99 @@
+"""Automated tests for LinkMaster validation, anti-bypass ad gate, and temp cleanup."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+import app as linkmaster_app
+from services.media import get_ffmpeg_path, validate_url_for_mode
+from services.tokens import DownloadTokenStore
+
+
+@pytest.fixture()
+def client():
+    linkmaster_app.app.config["TESTING"] = True
+    with linkmaster_app.app.test_client() as test_client:
+        yield test_client
+
+
+def test_ffmpeg_binary_available():
+    ffmpeg_path = get_ffmpeg_path()
+    result = subprocess.run([ffmpeg_path, "-version"], capture_output=True, text=True, check=True)
+    assert "ffmpeg version" in result.stdout.lower()
+
+
+def test_url_validation_per_tab():
+    assert validate_url_for_mode("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube_video")[0]
+    assert validate_url_for_mode("https://youtu.be/dQw4w9WgXcQ", "youtube_video")[0]
+    assert not validate_url_for_mode("https://www.youtube.com/shorts/abcdefghijk", "youtube_video")[0]
+    assert not validate_url_for_mode("https://www.instagram.com/reel/C123456789/", "youtube_video")[0]
+
+    assert validate_url_for_mode("https://www.youtube.com/shorts/abcdefghijk", "youtube_shorts")[0]
+    assert not validate_url_for_mode("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube_shorts")[0]
+
+    assert validate_url_for_mode("https://www.instagram.com/reel/C123456789/", "instagram_reels")[0]
+    assert validate_url_for_mode("https://instagram.com/reels/C123456789/", "instagram_reels")[0]
+    assert not validate_url_for_mode("https://www.youtube.com/shorts/abcdefghijk", "instagram_reels")[0]
+
+
+def test_health_endpoint(client):
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["status"] == "ok"
+    assert data["ffmpeg"] is True
+
+
+def test_ad_gate_blocks_early_download_and_cleans_up_temp_files(client, tmp_path: Path):
+    fake_clock = [1000.0]
+
+    with patch("services.tokens.time.monotonic", side_effect=lambda: fake_clock[0]):
+        store = DownloadTokenStore(wait_seconds=10.0, ttl_seconds=120.0)
+        with patch.object(linkmaster_app, "token_store", store):
+            init_resp = client.post(
+                "/api/download/init",
+                json={
+                    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "mode": "youtube_video",
+                    "format_id": "mp4_1080",
+                    "title": "Sample Video",
+                },
+            )
+            assert init_resp.status_code == 200
+            token = init_resp.get_json()["token"]
+
+            # Attempt bypass at t+5s (must fail with 403)
+            fake_clock[0] = 1005.0
+            early_prepare = client.post("/api/download/prepare", json={"token": token})
+            assert early_prepare.status_code == 403
+
+            early_download = client.get(f"/api/download?token={token}")
+            assert early_download.status_code == 403
+
+            # Advance past 10s countdown
+            fake_clock[0] = 1010.5
+            job_dir = tmp_path / "job1"
+            job_dir.mkdir()
+            media_file = job_dir / "Sample_Video.mp4"
+            media_file.write_bytes(b"FAKE_MP4_STREAM_PAYLOAD")
+
+            with patch.object(
+                linkmaster_app,
+                "download_to_temp",
+                return_value=(str(job_dir), str(media_file), "Sample_Video.mp4", "video/mp4"),
+            ):
+                prep_resp = client.post("/api/download/prepare", json={"token": token})
+                assert prep_resp.status_code == 200
+                assert prep_resp.get_json()["ready"] is True
+
+                dl_resp = client.get(f"/api/download?token={token}")
+                assert dl_resp.status_code == 200
+                assert dl_resp.data == b"FAKE_MP4_STREAM_PAYLOAD"
+                assert "attachment" in dl_resp.headers.get("Content-Disposition", "")
+
+                # Temp directory must be deleted immediately after streaming
+                assert not job_dir.exists()

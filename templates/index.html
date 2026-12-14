@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LinkMaster — Fast Video &amp; Audio Downloader</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <main class="page-shell">
+    <section class="downloader-card" aria-label="LinkMaster Downloader">
+      <header class="card-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3V15M12 15L7 10M12 15L17 10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 17V19C4 20.1046 4.89543 21 6 21H18C19.1046 21 20 20.1046 20 19V17" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="brand-name">LinkMaster</span>
+        </div>
+        <span class="brand-tag">MP4 &amp; MP3</span>
+      </header>
+
+      <nav class="tab-bar" role="tablist" aria-label="Media source">
+        <button
+          type="button"
+          class="tab-btn is-active"
+          role="tab"
+          id="tab-youtube_video"
+          aria-selected="true"
+          data-mode="youtube_video"
+        >
+          YouTube Video
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          role="tab"
+          id="tab-youtube_shorts"
+          aria-selected="false"
+          data-mode="youtube_shorts"
+        >
+          YouTube Shorts
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          role="tab"
+          id="tab-instagram_reels"
+          aria-selected="false"
+          data-mode="instagram_reels"
+        >
+          Instagram Reels
+        </button>
+      </nav>
+
+      <div class="card-body">
+        <div class="mode-heading">
+          <h1 id="active-title" class="active-title">YouTube Video Downloader</h1>
+          <p id="active-subtitle" class="active-subtitle">
+            Download standard YouTube videos in 1080p MP4, 720p, 360p, or MP3 audio.
+          </p>
+        </div>
+
+        <form id="fetch-form" class="fetch-form" novalidate>
+          <label class="sr-only" for="url-input">Video URL</label>
+          <div class="input-group">
+            <input
+              id="url-input"
+              class="url-input"
+              type="url"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Paste YouTube video link (e.g., https://www.youtube.com/watch?v=...)"
+              required
+            />
+            <button
+              type="button"
+              id="clear-btn"
+              class="clear-btn"
+              aria-label="Clear URL"
+              hidden
+            >
+              &times;
+            </button>
+          </div>
+          <button type="submit" id="fetch-btn" class="primary-btn">
+            <span class="btn-label">Get Video</span>
+          </button>
+        </form>
+
+        <p id="error-banner" class="error-banner" role="alert" hidden></p>
+
+        <section id="result-section" class="result-section" aria-live="polite" hidden>
+          <div class="media-preview">
+            <div class="thumb-wrap">
+              <img id="media-thumb" class="media-thumb" src="" alt="Video thumbnail" />
+              <span id="media-duration" class="duration-pill">00:00</span>
+            </div>
+            <div class="media-meta">
+              <h2 id="media-title" class="media-title"></h2>
+              <p id="media-uploader" class="media-uploader"></p>
+            </div>
+          </div>
+
+          <div class="formats-header">
+            <span>Available Formats</span>
+          </div>
+          <ul id="formats-list" class="formats-list"></ul>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- Unskippable 10-Second Ad Gate Modal -->
+  <div
+    id="ad-modal"
+    class="ad-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="ad-modal-title"
+    hidden
+  >
+    <div class="ad-modal-backdrop"></div>
+    <div class="ad-modal-panel">
+      <div class="ad-modal-top">
+        <div class="ad-status-group">
+          <span class="ad-pill">Sponsored</span>
+          <h2 id="ad-modal-title" class="ad-modal-title">Preparing Your Download</h2>
+        </div>
+        <div id="countdown-badge" class="countdown-badge" aria-live="polite">
+          <span id="countdown-value">10</span>s
+        </div>
+      </div>
+
+      <div class="countdown-track" aria-hidden="true">
+        <div id="countdown-bar" class="countdown-bar"></div>
+      </div>
+
+      <p id="ad-helper-text" class="ad-helper-text">
+        Your download unlocks automatically in <strong id="countdown-inline">10s</strong>. Please wait...
+      </p>
+
+      <!-- AD_CODE_HERE -->
+      <div id="ad-slot" class="ad-slot">
+        <div class="demo-ad-card">
+          <div class="demo-ad-video-stage">
+            <div class="demo-ad-pulse"></div>
+            <span class="demo-ad-tag">DEMO VIDEO / BANNER AD</span>
+            <p class="demo-ad-headline">Upgrade Your Workflow with CloudSync Pro</p>
+            <p class="demo-ad-copy">
+              Placeholder ad container (<code>&lt;!-- AD_CODE_HERE --&gt;</code>). Drop Adsterra or Monetag tags here.
+            </p>
+          </div>
+          <div class="demo-ad-footer">
+            <span>300&times;250 / Responsive Ad Slot</span>
+            <span class="demo-ad-cta">Learn More &rarr;</span>
+          </div>
+        </div>
+      </div>
+      <!-- /AD_CODE_HERE -->
+
+      <div id="ad-ready-actions" class="ad-ready-actions" hidden>
+        <a
+          id="fallback-download-link"
+          class="primary-btn fallback-btn"
+          href="#"
+          download
+        >
+          Click here if download didn&rsquo;t start
+        </a>
+        <button type="button" id="modal-close-btn" class="secondary-btn">
+          Done &amp; Close
+        </button>
+      </div>
+
+      <p id="ad-error-text" class="error-banner" role="alert" hidden></p>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+</body>
+</html>
