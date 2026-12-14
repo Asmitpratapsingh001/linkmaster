@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -105,14 +106,19 @@ REEL_PATH_RE = re.compile(r"^/(reel|reels)/[A-Za-z0-9_-]{4,}/?$")
 
 
 def _json_cookies_to_netscape(raw_json: str) -> str:
-    """Convert browser-exported JSON cookies (list or {cookies: [...]}) into Netscape format."""
-    parsed = json.loads(raw_json)
+    """Convert browser-exported JSON/JS cookies (list or {cookies: [...]}) into Netscape format."""
+    parsed = None
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError:
+        parsed = ast.literal_eval(raw_json)
+
     if isinstance(parsed, dict):
         items = parsed.get("cookies") or parsed.get("data") or []
     elif isinstance(parsed, list):
         items = parsed
     else:
-        raise ValueError("JSON cookies must be a list or object containing cookies.")
+        raise ValueError("Cookies must be a list or object containing cookies.")
     lines = ["# Netscape HTTP Cookie File"]
     for c in items:
         if not isinstance(c, dict):
