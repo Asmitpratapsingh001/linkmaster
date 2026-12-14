@@ -105,10 +105,14 @@ REEL_PATH_RE = re.compile(r"^/(reel|reels)/[A-Za-z0-9_-]{4,}/?$")
 
 
 def _json_cookies_to_netscape(raw_json: str) -> str:
-    """Convert browser-exported JSON cookie array into Netscape cookies.txt format."""
-    items = json.loads(raw_json)
-    if not isinstance(items, list):
-        raise ValueError("JSON cookies must be a list of cookie objects.")
+    """Convert browser-exported JSON cookies (list or {cookies: [...]}) into Netscape format."""
+    parsed = json.loads(raw_json)
+    if isinstance(parsed, dict):
+        items = parsed.get("cookies") or parsed.get("data") or []
+    elif isinstance(parsed, list):
+        items = parsed
+    else:
+        raise ValueError("JSON cookies must be a list or object containing cookies.")
     lines = ["# Netscape HTTP Cookie File"]
     for c in items:
         if not isinstance(c, dict):
@@ -131,11 +135,8 @@ def get_cookiefile_path() -> str | None:
     env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
     if env_cookies:
         content = env_cookies + "\n"
-        if env_cookies.startswith("["):
-            try:
-                content = _json_cookies_to_netscape(env_cookies)
-            except Exception:
-                pass
+        if env_cookies.startswith(("[", "{")):
+            content = _json_cookies_to_netscape(env_cookies)
         cookie_path = Path("/tmp/cookies.txt") if os.name != "nt" else Path(tempfile.gettempdir()) / "cookies.txt"
         cookie_path.parent.mkdir(parents=True, exist_ok=True)
         cookie_path.write_text(content, encoding="utf-8")
