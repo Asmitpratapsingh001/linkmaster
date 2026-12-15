@@ -94,6 +94,36 @@ body {
   letter-spacing: -0.02em;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.install-btn {
+  appearance: none;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: var(--accent-soft);
+  color: #93c5fd;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.install-btn:hover {
+  background: rgba(59, 130, 246, 0.25);
+  color: #ffffff;
+}
+
+.install-btn[hidden] {
+  display: none;
+}
+
 .brand-tag {
   font-size: 0.72rem;
   font-weight: 600;

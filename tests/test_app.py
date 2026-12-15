@@ -132,3 +132,26 @@ def test_cookie_parser_handles_json_js_and_collapsed_netscape():
     # Malformed JSON/JS raises clear ValueError instead of SyntaxError
     with pytest.raises(ValueError, match="YOUTUBE_COOKIES"):
         _parse_cookies_to_netscape("[invalid truncated cookie payload")
+
+
+def test_pwa_manifest_sw_and_icons(client):
+    manifest_resp = client.get("/manifest.json")
+    assert manifest_resp.status_code == 200
+    manifest_data = manifest_resp.get_json()
+    assert manifest_data["short_name"] == "LinkMaster"
+    assert manifest_data["display"] == "standalone"
+    assert manifest_data["background_color"] == "#0f172a"
+    assert manifest_data["theme_color"] == "#2563eb"
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert "javascript" in sw_resp.content_type
+    assert b"/api/" in sw_resp.data
+
+    icon_192 = client.get("/static/icons/icon-192.png")
+    assert icon_192.status_code == 200
+    assert icon_192.data.startswith(b"\x89PNG")
+
+    icon_512 = client.get("/static/icons/icon-512.png")
+    assert icon_512.status_code == 200
+    assert icon_512.data.startswith(b"\x89PNG")

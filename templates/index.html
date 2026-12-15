@@ -3,7 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>LinkMaster — Fast Video &amp; Audio Downloader</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
 </head>
 <body>
@@ -19,7 +24,12 @@
           </span>
           <span class="brand-name">LinkMaster</span>
         </div>
-        <span class="brand-tag">MP4 &amp; MP3</span>
+        <div class="header-actions">
+          <button type="button" id="install-app-btn" class="install-btn" hidden>
+            Install App
+          </button>
+          <span class="brand-tag">MP4 &amp; MP3</span>
+        </div>
       </header>
 
       <nav class="tab-bar" role="tablist" aria-label="Media source">
