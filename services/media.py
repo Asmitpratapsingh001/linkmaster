@@ -360,8 +360,25 @@ def _sanitize_filename(name: str, ext: str) -> str:
     return f"{clean[:80]}.{ext}"
 
 
+def normalize_url_for_mode(url: str, mode: str) -> str:
+    """Normalize mode-specific URLs (e.g. strip tracking query params on Shorts/Reels)."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+    if mode == "youtube_shorts" and host in YOUTUBE_SHORT_HOSTS and SHORTS_PATH_RE.match(path):
+        short_id = path.strip("/").split("/")[1]
+        return f"https://www.youtube.com/shorts/{short_id}"
+    if mode == "instagram_reels" and host in INSTAGRAM_HOSTS and REEL_PATH_RE.match(path):
+        clean_path = "/" + "/".join(path.strip("/").split("/")[:2]) + "/"
+        return f"https://www.instagram.com{clean_path}"
+    return cleaned
+
+
 def _apply_common_ydl_opts(ydl_opts: dict) -> dict:
-    """Attach cookiefile, JS runtime / EJS solver options, and optional PROXY_URL."""
+    """Attach cookiefile, JS runtime / EJS solver options, memory caps, and optional PROXY_URL."""
     cookiefile = get_cookiefile_path()
     if cookiefile:
         ydl_opts["cookiefile"] = cookiefile
@@ -370,11 +387,17 @@ def _apply_common_ydl_opts(ydl_opts: dict) -> dict:
         ydl_opts["proxy"] = proxy_url
     ydl_opts["js_runtimes"] = {"deno": {}, "node": {}}
     ydl_opts["remote_components"] = ["ejs:github"]
+    ydl_opts["concurrent_fragment_downloads"] = 1
+    ydl_opts["buffersize"] = 65536
+    ydl_opts["http_chunk_size"] = 2 * 1024 * 1024
+    ydl_opts["retries"] = 3
+    ydl_opts["fragment_retries"] = 3
     return ydl_opts
 
 
 def fetch_media_info(url: str, mode: str) -> dict:
     """Fetch title, thumbnail, duration, and tab-specific format options using yt-dlp."""
+    normalized_url = normalize_url_for_mode(url, mode)
     ydl_opts = _apply_common_ydl_opts(
         {
             "quiet": True,
@@ -386,7 +409,7 @@ def fetch_media_info(url: str, mode: str) -> dict:
         }
     )
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+        info = ydl.extract_info(normalized_url, download=False)
 
     if not info:
         raise ValueError("Unable to extract video metadata from the provided URL.")
@@ -447,7 +470,8 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
 
     if format_id == "mp4_best":
         base_opts["format"] = (
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
+            "bestvideo[height<=1080]+bestaudio/best[ext=mp4]/best"
         )
         base_opts["merge_output_format"] = "mp4"
         return base_opts, "mp4", "video/mp4"
@@ -480,9 +504,10 @@ def download_to_temp(url: str, mode: str, format_id: str, title_hint: str = "") 
     job_dir.mkdir(parents=True, exist_ok=True)
 
     try:
+        normalized_url = normalize_url_for_mode(url, mode)
         ydl_opts, expected_ext, mimetype = _build_download_ydl_opts(job_dir, format_id, ffmpeg_path)
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+            info = ydl.extract_info(normalized_url, download=True)
 
         resolved_title = (info or {}).get("title") or title_hint or "linkmaster_media"
         download_filename = _sanitize_filename(resolved_title, expected_ext)

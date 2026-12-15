@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 import app as linkmaster_app
-from services.media import _parse_cookies_to_netscape, get_ffmpeg_path, validate_url_for_mode
+from services.media import _parse_cookies_to_netscape, get_ffmpeg_path, normalize_url_for_mode, validate_url_for_mode
 from services.tokens import DownloadTokenStore
 
 
@@ -155,3 +155,14 @@ def test_pwa_manifest_sw_and_icons(client):
     icon_512 = client.get("/static/icons/icon-512.png")
     assert icon_512.status_code == 200
     assert icon_512.data.startswith(b"\x89PNG")
+
+
+def test_shorts_url_normalization_and_api_json_error_handler(client):
+    assert (
+        normalize_url_for_mode("https://youtube.com/shorts/aqz-KE-bpKQ/?si=abc123&feature=share", "youtube_shorts")
+        == "https://www.youtube.com/shorts/aqz-KE-bpKQ"
+    )
+    resp = client.post("/api/nonexistent-endpoint")
+    assert resp.status_code == 404
+    assert resp.is_json
+    assert "error" in resp.get_json()

@@ -153,6 +153,24 @@
     fetchBtn.textContent = isLoading ? "Fetching..." : "Get Video";
   }
 
+  async function parseJsonResponse(response) {
+    const rawText = await response.text();
+    if (!rawText || !rawText.trim()) {
+      return {
+        _nonJson: true,
+        error: `Server returned an empty response (HTTP ${response.status}).`,
+      };
+    }
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      return {
+        _nonJson: true,
+        error: `Server returned an unexpected response (HTTP ${response.status}).`,
+      };
+    }
+  }
+
   function switchTab(mode) {
     if (!MODE_CONFIG[mode]) return;
     activeMode = mode;
@@ -242,7 +260,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: rawUrl, mode: activeMode }),
       });
-      const data = await response.json();
+      const data = await parseJsonResponse(response);
       if (!response.ok) {
         showError(data.error || "Unable to fetch video details.");
         return;
@@ -290,35 +308,56 @@
 
   async function finalizeDownload(token) {
     adHelperText.textContent = "Processing and merging media with FFmpeg. Your download will start automatically...";
-    try {
-      const resp = await fetch("/api/download/prepare", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.download_url) {
-        throw new Error(data.error || "Could not prepare download.");
-      }
+    const maxAttempts = 3;
+    let lastError = "Could not prepare download.";
 
-      adLocked = false;
-      adModalTitle.textContent = "Download Ready";
-      adHelperText.textContent = "Your file download has started automatically.";
-      fallbackDownloadLink.href = data.download_url;
-      if (data.filename) {
-        fallbackDownloadLink.download = data.filename;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const resp = await fetch("/api/download/prepare", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        });
+        const data = await parseJsonResponse(resp);
+        const isTransient = [502, 503, 504].includes(resp.status) || Boolean(data._nonJson);
+
+        if (resp.ok && data.download_url) {
+          adLocked = false;
+          adModalTitle.textContent = "Download Ready";
+          adHelperText.textContent = "Your file download has started automatically.";
+          fallbackDownloadLink.href = data.download_url;
+          if (data.filename) {
+            fallbackDownloadLink.download = data.filename;
+          }
+          adReadyActions.hidden = false;
+          triggerHiddenDownload(data.download_url, data.filename);
+          return;
+        }
+
+        lastError = data.error || `Server error (HTTP ${resp.status}).`;
+        if (isTransient && attempt < maxAttempts) {
+          adHelperText.textContent = `Server is finishing media processing, retrying (${attempt}/${maxAttempts - 1})...`;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastError = err.message || "Network error preparing download.";
+        if (attempt < maxAttempts) {
+          adHelperText.textContent = `Connection interrupted, retrying (${attempt}/${maxAttempts - 1})...`;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          continue;
+        }
       }
-      adReadyActions.hidden = false;
-      triggerHiddenDownload(data.download_url, data.filename);
-    } catch (err) {
-      adLocked = false;
-      adModalTitle.textContent = "Download Error";
-      adHelperText.textContent = "We could not complete your download.";
-      adErrorText.textContent = err.message || "Unexpected error preparing download.";
-      adErrorText.hidden = false;
-      adReadyActions.hidden = false;
-      fallbackDownloadLink.hidden = true;
     }
+
+    adLocked = false;
+    adModalTitle.textContent = "Download Error";
+    adHelperText.textContent = "We could not complete your download.";
+    adErrorText.textContent = lastError;
+    adErrorText.hidden = false;
+    adReadyActions.hidden = false;
+    fallbackDownloadLink.hidden = true;
   }
 
   async function handleDownloadClick(fmt) {
@@ -339,7 +378,7 @@
           title: currentVideoTitle,
         }),
       });
-      const data = await resp.json();
+      const data = await parseJsonResponse(resp);
       if (!resp.ok || !data.token) {
         showError(data.error || "Unable to initialize download.");
         return;

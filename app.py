@@ -8,6 +8,7 @@ import urllib.request
 from urllib.parse import quote, urlparse
 
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory, stream_with_context
+from werkzeug.exceptions import HTTPException
 
 from services.media import (
     cleanup_stale_downloads,
@@ -245,6 +246,18 @@ def api_download():
         "Cache-Control": "no-store",
     }
     return Response(stream_with_context(stream_and_cleanup()), mimetype=mimetype, headers=headers)
+
+
+@app.errorhandler(Exception)
+def handle_api_exception(exc: Exception):
+    """Ensure /api/* routes always return a valid JSON error body instead of HTML or empty responses."""
+    if request.path.startswith("/api/"):
+        if isinstance(exc, HTTPException):
+            return jsonify({"error": exc.description or exc.name}), exc.code or 500
+        return jsonify({"error": str(exc).strip() or "Internal server error."}), 500
+    if isinstance(exc, HTTPException):
+        return exc
+    return Response("Internal Server Error", status=500)
 
 
 cleanup_stale_downloads()
