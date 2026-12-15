@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import base64
 import json
 import os
 import re
@@ -106,9 +107,27 @@ REEL_PATH_RE = re.compile(r"^/(reel|reels)/[A-Za-z0-9_-]{4,}/?$")
 
 
 NETSCAPE_TOKEN_RE = re.compile(
-    r"(?:^|\s)((?:\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+))\s+(TRUE|FALSE)\s+(/\S*)\s+(TRUE|FALSE)\s+(\d+)\s+(\S+)\s+(\S+)",
+    r"(?:^|\s)((?:#HttpOnly_)?\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\s+(TRUE|FALSE)\s+(/\S*)\s+(TRUE|FALSE)\s+(\d+)\s+(\S+)\s+(\S+)",
     re.IGNORECASE,
 )
+
+
+def _maybe_decode_base64_cookies(raw_text: str) -> str | None:
+    """Decode base64-encoded cookie payloads when YOUTUBE_COOKIES is provided in base64."""
+    compact = "".join(raw_text.split())
+    if not compact or raw_text.lstrip().startswith(("#", "[", "{")) or "\t" in raw_text:
+        return None
+    if len(compact) < 16 or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+        return None
+    padded = compact + "=" * (-len(compact) % 4)
+    for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+        try:
+            decoded = decoder(padded).decode("utf-8")
+            if any(marker in decoded for marker in ("# Netscape", "TRUE", "FALSE", "youtube.com", "google.com", '"domain"')):
+                return decoded
+        except Exception:
+            continue
+    return None
 
 
 def _normalize_cookie_dicts(items: list) -> str:
@@ -121,7 +140,10 @@ def _normalize_cookie_dicts(items: list) -> str:
         value = str(c.get("value") or "")
         if not domain or not name:
             continue
-        include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
+        raw_domain = domain.removeprefix("#HttpOnly_")
+        include_subdomains = "TRUE" if raw_domain.startswith(".") else "FALSE"
+        is_http_only = str(c.get("httpOnly", "")).lower() in ("true", "1")
+        out_domain = f"#HttpOnly_{raw_domain}" if is_http_only and not domain.startswith("#HttpOnly_") else domain
         path = str(c.get("path") or "/")
         secure = "TRUE" if str(c.get("secure", "")).lower() in ("true", "1") else "FALSE"
         expiry_raw = c.get("expirationDate") or c.get("expiry") or 0
@@ -129,7 +151,7 @@ def _normalize_cookie_dicts(items: list) -> str:
             expiry = int(float(expiry_raw))
         except (TypeError, ValueError):
             expiry = 0
-        lines.append(f"{domain}\t{include_subdomains}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
+        lines.append(f"{out_domain}\t{include_subdomains}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
     if len(lines) <= 1:
         raise ValueError("No valid cookie entries found in YOUTUBE_COOKIES.")
     return "\n".join(lines) + "\n"
@@ -154,10 +176,14 @@ def _extract_js_cookie_objects(raw_text: str) -> list[dict]:
 
 
 def _parse_cookies_to_netscape(raw_cookies: str) -> str:
-    """Parse Netscape (including collapsed newlines), JSON, or JS-literal cookies into Netscape format."""
+    """Parse Netscape (including #HttpOnly_ and collapsed newlines), base64, JSON, or JS-literal cookies."""
     cleaned = raw_cookies.strip()
     if (cleaned.startswith('"') and cleaned.endswith('"')) or (cleaned.startswith("'") and cleaned.endswith("'")):
         cleaned = cleaned[1:-1].strip()
+
+    decoded_b64 = _maybe_decode_base64_cookies(cleaned)
+    if decoded_b64 is not None:
+        cleaned = decoded_b64.strip()
 
     if "\\n" in cleaned and "\n" not in cleaned:
         cleaned = cleaned.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
@@ -194,15 +220,16 @@ def _parse_cookies_to_netscape(raw_cookies: str) -> str:
         if matches:
             lines = ["# Netscape HTTP Cookie File"]
             for domain, inc, path, sec, exp, name, val in matches:
-                lines.append(f"{domain}\t{inc.upper()}\t{path}\t{sec.upper()}\t{exp}\t{name}\t{val}")
+                out_domain = f"#HttpOnly_{domain[10:]}" if domain.lower().startswith("#httponly_") else domain
+                lines.append(f"{out_domain}\t{inc.upper()}\t{path}\t{sec.upper()}\t{exp}\t{name}\t{val}")
             return "\n".join(lines) + "\n"
 
     return cleaned + "\n"
 
 
 def get_cookiefile_path() -> str | None:
-    """Return a cookiefile path from YOUTUBE_COOKIES env var or local ./cookies.txt."""
-    env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
+    """Return a cookiefile path from YOUTUBE_COOKIES / YOUTUBE_COOKIES_B64 env var or local ./cookies.txt."""
+    env_cookies = (os.environ.get("YOUTUBE_COOKIES") or os.environ.get("YOUTUBE_COOKIES_B64") or "").strip()
     if env_cookies:
         content = _parse_cookies_to_netscape(env_cookies)
         cookie_path = Path("/tmp/cookies.txt") if os.name != "nt" else Path(tempfile.gettempdir()) / "cookies.txt"
