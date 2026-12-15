@@ -386,7 +386,7 @@ def _apply_common_ydl_opts(ydl_opts: dict) -> dict:
     proxy_url = os.environ.get("PROXY_URL", "").strip()
     if proxy_url:
         ydl_opts["proxy"] = proxy_url
-    ydl_opts["js_runtimes"] = {"node": {}, "deno": {}}
+    ydl_opts["js_runtimes"] = {"deno": {}, "node": {}}
     ydl_opts["remote_components"] = ["ejs:github"]
     ydl_opts["concurrent_fragment_downloads"] = 1
     ydl_opts["buffersize"] = 65536
@@ -406,7 +406,6 @@ def fetch_media_info(url: str, mode: str) -> dict:
             "noplaylist": True,
             "skip_download": True,
             "extract_flat": False,
-            "format": "best/bestvideo+bestaudio",
             "socket_timeout": 15,
         }
     )
