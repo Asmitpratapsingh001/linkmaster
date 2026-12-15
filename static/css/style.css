@@ -447,7 +447,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: 8px;
 }
 
 .ad-modal-backdrop {
@@ -466,7 +466,7 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 18px;
+  padding: 12px;
   box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
 }
 

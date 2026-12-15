@@ -445,6 +445,7 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
             "outtmpl": outtmpl,
             "restrictfilenames": True,
             "socket_timeout": 20,
+            "postprocessor_args": {"merger": ["-threads", "1"], "ffmpeg": ["-threads", "1"]},
         }
     )
 

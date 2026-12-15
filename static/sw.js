@@ -1,15 +1,19 @@
-const CACHE_NAME = "linkmaster-static-v1";
-const STATIC_ASSETS = [
+const CACHE_NAME = "linkmaster-static-v2";
+const ICON_ASSETS = [
+  "/static/icons/icon-192.png",
+  "/static/icons/icon-512.png"
+];
+const APP_SHELL_ASSETS = [
   "/static/css/style.css",
   "/static/js/app.js",
-  "/static/icons/icon-192.png",
-  "/static/icons/icon-512.png",
   "/manifest.json"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.addAll([...ICON_ASSETS, ...APP_SHELL_ASSETS])
+    )
   );
   self.skipWaiting();
 });
@@ -40,8 +44,24 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Only cache-first for core static UI assets and manifest
-  if (STATIC_ASSETS.includes(url.pathname)) {
+  // Network-first for CSS/JS/manifest so updates apply immediately while keeping offline fallback
+  if (APP_SHELL_ASSETS.includes(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // Cache-first for static app icons
+  if (ICON_ASSETS.includes(url.pathname)) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
