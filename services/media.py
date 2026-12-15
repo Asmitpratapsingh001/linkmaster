@@ -105,20 +105,13 @@ EMBED_OR_LIVE_RE = re.compile(r"^/(embed|live|v)/[A-Za-z0-9_-]{5,}/?$")
 REEL_PATH_RE = re.compile(r"^/(reel|reels)/[A-Za-z0-9_-]{4,}/?$")
 
 
-def _json_cookies_to_netscape(raw_json: str) -> str:
-    """Convert browser-exported JSON/JS cookies (list or {cookies: [...]}) into Netscape format."""
-    parsed = None
-    try:
-        parsed = json.loads(raw_json)
-    except json.JSONDecodeError:
-        parsed = ast.literal_eval(raw_json)
+NETSCAPE_TOKEN_RE = re.compile(
+    r"(?:^|\s)((?:\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+))\s+(TRUE|FALSE)\s+(/\S*)\s+(TRUE|FALSE)\s+(\d+)\s+(\S+)\s+(\S+)",
+    re.IGNORECASE,
+)
 
-    if isinstance(parsed, dict):
-        items = parsed.get("cookies") or parsed.get("data") or []
-    elif isinstance(parsed, list):
-        items = parsed
-    else:
-        raise ValueError("Cookies must be a list or object containing cookies.")
+
+def _normalize_cookie_dicts(items: list) -> str:
     lines = ["# Netscape HTTP Cookie File"]
     for c in items:
         if not isinstance(c, dict):
@@ -130,19 +123,88 @@ def _json_cookies_to_netscape(raw_json: str) -> str:
             continue
         include_subdomains = "TRUE" if domain.startswith(".") else "FALSE"
         path = str(c.get("path") or "/")
-        secure = "TRUE" if c.get("secure") else "FALSE"
-        expiry = int(float(c.get("expirationDate") or c.get("expiry") or 0))
+        secure = "TRUE" if str(c.get("secure", "")).lower() in ("true", "1") else "FALSE"
+        expiry_raw = c.get("expirationDate") or c.get("expiry") or 0
+        try:
+            expiry = int(float(expiry_raw))
+        except (TypeError, ValueError):
+            expiry = 0
         lines.append(f"{domain}\t{include_subdomains}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
+    if len(lines) <= 1:
+        raise ValueError("No valid cookie entries found in YOUTUBE_COOKIES.")
     return "\n".join(lines) + "\n"
+
+
+def _extract_js_cookie_objects(raw_text: str) -> list[dict]:
+    """Best-effort extraction of cookie objects from JS/relaxed JSON payloads."""
+    kv_re = re.compile(
+        r"""['"]?([A-Za-z0-9_]+)['"]?\s*:\s*(?:'([^']*)'|"([^"]*)"|(true|false|null|-?\d+(?:\.\d+)?))""",
+        re.IGNORECASE,
+    )
+    items: list[dict] = []
+    for block in re.finditer(r"\{[^{}]+\}", raw_text):
+        obj: dict[str, str] = {}
+        for m in kv_re.finditer(block.group(0)):
+            key = m.group(1)
+            val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(4))
+            obj[key] = val or ""
+        if obj.get("domain") and obj.get("name"):
+            items.append(obj)
+    return items
+
+
+def _parse_cookies_to_netscape(raw_cookies: str) -> str:
+    """Parse Netscape (including collapsed newlines), JSON, or JS-literal cookies into Netscape format."""
+    cleaned = raw_cookies.strip()
+    if (cleaned.startswith('"') and cleaned.endswith('"')) or (cleaned.startswith("'") and cleaned.endswith("'")):
+        cleaned = cleaned[1:-1].strip()
+
+    if "\\n" in cleaned and "\n" not in cleaned:
+        cleaned = cleaned.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+
+    if cleaned.startswith(("[", "{")):
+        parsed = None
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            try:
+                py_like = re.sub(r"\btrue\b", "True", cleaned)
+                py_like = re.sub(r"\bfalse\b", "False", py_like)
+                py_like = re.sub(r"\bnull\b", "None", py_like)
+                parsed = ast.literal_eval(py_like)
+            except Exception:
+                parsed = None
+
+        if isinstance(parsed, dict):
+            items = parsed.get("cookies") or parsed.get("data") or []
+            return _normalize_cookie_dicts(items)
+        if isinstance(parsed, list):
+            return _normalize_cookie_dicts(parsed)
+
+        extracted = _extract_js_cookie_objects(cleaned)
+        if extracted:
+            return _normalize_cookie_dicts(extracted)
+        raise ValueError(
+            "YOUTUBE_COOKIES appears to be malformed JSON/JS. Please paste valid Netscape cookies.txt or JSON cookie array."
+        )
+
+    # Netscape format (handle multi-line or Render-collapsed single-line whitespace)
+    if "\n" not in cleaned or "\t" not in cleaned:
+        matches = NETSCAPE_TOKEN_RE.findall(cleaned)
+        if matches:
+            lines = ["# Netscape HTTP Cookie File"]
+            for domain, inc, path, sec, exp, name, val in matches:
+                lines.append(f"{domain}\t{inc.upper()}\t{path}\t{sec.upper()}\t{exp}\t{name}\t{val}")
+            return "\n".join(lines) + "\n"
+
+    return cleaned + "\n"
 
 
 def get_cookiefile_path() -> str | None:
     """Return a cookiefile path from YOUTUBE_COOKIES env var or local ./cookies.txt."""
     env_cookies = os.environ.get("YOUTUBE_COOKIES", "").strip()
     if env_cookies:
-        content = env_cookies + "\n"
-        if env_cookies.startswith(("[", "{")):
-            content = _json_cookies_to_netscape(env_cookies)
+        content = _parse_cookies_to_netscape(env_cookies)
         cookie_path = Path("/tmp/cookies.txt") if os.name != "nt" else Path(tempfile.gettempdir()) / "cookies.txt"
         cookie_path.parent.mkdir(parents=True, exist_ok=True)
         cookie_path.write_text(content, encoding="utf-8")

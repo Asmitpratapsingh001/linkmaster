@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 import app as linkmaster_app
-from services.media import get_ffmpeg_path, validate_url_for_mode
+from services.media import _parse_cookies_to_netscape, get_ffmpeg_path, validate_url_for_mode
 from services.tokens import DownloadTokenStore
 
 
@@ -97,3 +97,31 @@ def test_ad_gate_blocks_early_download_and_cleans_up_temp_files(client, tmp_path
 
                 # Temp directory must be deleted immediately after streaming
                 assert not job_dir.exists()
+
+
+def test_cookie_parser_handles_json_js_and_collapsed_netscape():
+    # JSON array
+    netscape = _parse_cookies_to_netscape(
+        '[{"domain": ".youtube.com", "name": "SID", "value": "abc123", "secure": true, "expirationDate": 1800000000}]'
+    )
+    assert ".youtube.com\tTRUE\t/\tTRUE\t1800000000\tSID\tabc123" in netscape
+
+    # JS / single-quoted with lowercase booleans and unquoted keys
+    js_netscape = _parse_cookies_to_netscape(
+        "[{domain: '.youtube.com', name: 'SAPISID', value: 'xyz', secure: false, expirationDate: 1800000000}]"
+    )
+    assert ".youtube.com\tTRUE\t/\tFALSE\t1800000000\tSAPISID\txyz" in js_netscape
+
+    # Collapsed-newline Netscape string
+    collapsed = (
+        "# Netscape HTTP Cookie File "
+        ".youtube.com TRUE / TRUE 1800000000 SID abc123 "
+        ".youtube.com TRUE / FALSE 1800000000 PREF tz=UTC"
+    )
+    restored = _parse_cookies_to_netscape(collapsed)
+    assert ".youtube.com\tTRUE\t/\tTRUE\t1800000000\tSID\tabc123" in restored
+    assert ".youtube.com\tTRUE\t/\tFALSE\t1800000000\tPREF\ttz=UTC" in restored
+
+    # Malformed JSON/JS raises clear ValueError instead of SyntaxError
+    with pytest.raises(ValueError, match="YOUTUBE_COOKIES"):
+        _parse_cookies_to_netscape("[invalid truncated cookie payload")
