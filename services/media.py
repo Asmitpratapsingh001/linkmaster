@@ -360,20 +360,31 @@ def _sanitize_filename(name: str, ext: str) -> str:
     return f"{clean[:80]}.{ext}"
 
 
-def fetch_media_info(url: str, mode: str) -> dict:
-    """Fetch title, thumbnail, duration, and tab-specific format options using yt-dlp."""
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "skip_download": True,
-        "extract_flat": False,
-        "socket_timeout": 15,
-        "extractor_args": {"youtube": {"player_client": ["web", "tv", "web_safari"]}},
-    }
+def _apply_common_ydl_opts(ydl_opts: dict) -> dict:
+    """Attach cookiefile, JS runtime / EJS solver options, and optional PROXY_URL."""
     cookiefile = get_cookiefile_path()
     if cookiefile:
         ydl_opts["cookiefile"] = cookiefile
+    proxy_url = os.environ.get("PROXY_URL", "").strip()
+    if proxy_url:
+        ydl_opts["proxy"] = proxy_url
+    ydl_opts["js_runtimes"] = {"deno": {}, "node": {}}
+    ydl_opts["remote_components"] = ["ejs:github"]
+    return ydl_opts
+
+
+def fetch_media_info(url: str, mode: str) -> dict:
+    """Fetch title, thumbnail, duration, and tab-specific format options using yt-dlp."""
+    ydl_opts = _apply_common_ydl_opts(
+        {
+            "quiet": True,
+            "no_warnings": False,
+            "noplaylist": True,
+            "skip_download": True,
+            "extract_flat": False,
+            "socket_timeout": 15,
+        }
+    )
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
 
@@ -398,19 +409,17 @@ def fetch_media_info(url: str, mode: str) -> dict:
 
 def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) -> tuple[dict, str, str]:
     outtmpl = str(job_dir / "media_output.%(ext)s")
-    base_opts: dict = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "ffmpeg_location": ffmpeg_path,
-        "outtmpl": outtmpl,
-        "restrictfilenames": True,
-        "socket_timeout": 20,
-        "extractor_args": {"youtube": {"player_client": ["web", "tv", "web_safari"]}},
-    }
-    cookiefile = get_cookiefile_path()
-    if cookiefile:
-        base_opts["cookiefile"] = cookiefile
+    base_opts: dict = _apply_common_ydl_opts(
+        {
+            "quiet": True,
+            "no_warnings": False,
+            "noplaylist": True,
+            "ffmpeg_location": ffmpeg_path,
+            "outtmpl": outtmpl,
+            "restrictfilenames": True,
+            "socket_timeout": 20,
+        }
+    )
 
     if format_id == "mp4_1080":
         base_opts["format"] = (

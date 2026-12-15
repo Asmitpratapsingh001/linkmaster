@@ -1,6 +1,7 @@
 flask>=3.0.0
 gunicorn>=22.0.0
-yt-dlp>=2025.1.1
+yt-dlp[default]>=2025.11.12
+yt-dlp-ejs
 bgutil-ytdlp-pot-provider
 imageio-ffmpeg>=0.5.1
 pytest>=8.0.0

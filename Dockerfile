@@ -14,7 +14,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=10000
+    PORT=10000 \
+    PATH="/usr/local/bin:${PATH}"
 
 WORKDIR /app
 
@@ -25,6 +26,8 @@ RUN apt-get update && \
 
 COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=pot-builder /opt/bgutil-ytdlp-pot-provider/server /opt/bgutil-pot-server
+
+RUN deno --version && node --version
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
