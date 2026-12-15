@@ -15,19 +15,19 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=10000 \
+    NODE_OPTIONS="--max-old-space-size=96" \
     PATH="/usr/local/bin:${PATH}"
 
 WORKDIR /app
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates && \
-    rm -rf /var/lib/apt/lists/* && \
-    curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
+    apt-get install -y --no-install-recommends ffmpeg ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=pot-builder /opt/bgutil-ytdlp-pot-provider/server /opt/bgutil-pot-server
 
-RUN deno --version && node --version
+RUN node --version
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -36,4 +36,4 @@ COPY . .
 
 EXPOSE 10000
 
-CMD ["sh", "-c", "node --max-old-space-size=128 /opt/bgutil-pot-server/build/main.js & exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 4 --timeout 120 app:app"]
+CMD ["sh", "-c", "node --max-old-space-size=96 /opt/bgutil-pot-server/build/main.js & exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 2 --timeout 120 app:app"]

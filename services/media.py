@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import gc
 import json
 import os
 import re
@@ -385,7 +386,7 @@ def _apply_common_ydl_opts(ydl_opts: dict) -> dict:
     proxy_url = os.environ.get("PROXY_URL", "").strip()
     if proxy_url:
         ydl_opts["proxy"] = proxy_url
-    ydl_opts["js_runtimes"] = {"deno": {}, "node": {}}
+    ydl_opts["js_runtimes"] = {"node": {}, "deno": {}}
     ydl_opts["remote_components"] = ["ejs:github"]
     ydl_opts["concurrent_fragment_downloads"] = 1
     ydl_opts["buffersize"] = 65536
@@ -408,8 +409,11 @@ def fetch_media_info(url: str, mode: str) -> dict:
             "socket_timeout": 15,
         }
     )
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(normalized_url, download=False)
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(normalized_url, download=False)
+    finally:
+        gc.collect()
 
     if not info:
         raise ValueError("Unable to extract video metadata from the provided URL.")
@@ -524,3 +528,5 @@ def download_to_temp(url: str, mode: str, format_id: str, title_hint: str = "") 
     except Exception:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
+    finally:
+        gc.collect()
