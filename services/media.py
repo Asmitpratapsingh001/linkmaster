@@ -406,6 +406,7 @@ def fetch_media_info(url: str, mode: str) -> dict:
             "noplaylist": True,
             "skip_download": True,
             "extract_flat": False,
+            "format": "best/bestvideo+bestaudio",
             "socket_timeout": 15,
         }
     )

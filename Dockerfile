@@ -15,7 +15,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=10000 \
-    NODE_OPTIONS="--max-old-space-size=96" \
+    NODE_OPTIONS="--max-old-space-size=128" \
     PATH="/usr/local/bin:${PATH}"
 
 WORKDIR /app
@@ -36,4 +36,4 @@ COPY . .
 
 EXPOSE 10000
 
-CMD ["sh", "-c", "node --max-old-space-size=96 /opt/bgutil-pot-server/build/main.js & exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 2 --timeout 120 app:app"]
+CMD ["sh", "-c", "node --max-old-space-size=128 /opt/bgutil-pot-server/build/main.js & exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 2 --timeout 120 app:app"]
