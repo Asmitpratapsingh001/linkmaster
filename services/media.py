@@ -369,7 +369,7 @@ def fetch_media_info(url: str, mode: str) -> dict:
         "skip_download": True,
         "extract_flat": False,
         "socket_timeout": 15,
-        "extractor_args": {"youtube": {"player_client": ["web", "mweb", "android"]}},
+        "extractor_args": {"youtube": {"player_client": ["web", "tv", "web_safari"]}},
     }
     cookiefile = get_cookiefile_path()
     if cookiefile:
@@ -406,7 +406,7 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
         "outtmpl": outtmpl,
         "restrictfilenames": True,
         "socket_timeout": 20,
-        "extractor_args": {"youtube": {"player_client": ["web", "mweb", "android"]}},
+        "extractor_args": {"youtube": {"player_client": ["web", "tv", "web_safari"]}},
     }
     cookiefile = get_cookiefile_path()
     if cookiefile:
