@@ -404,16 +404,16 @@ def normalize_url_for_mode(url: str, mode: str) -> str:
     return cleaned
 
 
-def _apply_common_ydl_opts(ydl_opts: dict) -> dict:
+def _apply_common_ydl_opts(ydl_opts: dict, use_cookies: bool = True) -> dict:
     """Attach cookiefile, JS runtime / EJS solver options, memory caps, and optional PROXY_URL."""
-    cookiefile = get_cookiefile_path()
-    if cookiefile:
-        ydl_opts["cookiefile"] = cookiefile
     proxy_url = os.environ.get("PROXY_URL", "").strip()
     if proxy_url:
         ydl_opts["proxy"] = proxy_url
+    elif use_cookies:
+        cookiefile = get_cookiefile_path()
+        if cookiefile:
+            ydl_opts["cookiefile"] = cookiefile
     ydl_opts["js_runtimes"] = {"deno": {}, "node": {}}
-    ydl_opts["remote_components"] = ["ejs:github"]
     ydl_opts["concurrent_fragment_downloads"] = 1
     ydl_opts["buffersize"] = 65536
     ydl_opts["http_chunk_size"] = 2 * 1024 * 1024
