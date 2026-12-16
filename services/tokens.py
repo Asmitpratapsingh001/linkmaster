@@ -29,6 +29,9 @@ class TokenEntry:
     prepared_file: str | None = None
     prepared_filename: str | None = None
     prepared_mimetype: str | None = None
+    job_id: str | None = None
+    job_status: str = "idle"
+    job_error: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -73,6 +76,17 @@ class DownloadTokenStore:
             return None
         with self._lock:
             return self._tokens.get(token)
+
+    def get_by_job_id(self, job_id: str) -> TokenEntry | None:
+        if not job_id:
+            return None
+        now = time.monotonic()
+        self._prune_expired(now)
+        with self._lock:
+            for entry in self._tokens.values():
+                if entry.job_id == job_id:
+                    return entry
+        return None
 
     def check_unlocked(self, token: str) -> tuple[bool, TokenEntry | None, dict | None, int]:
         """Verify token validity and that the mandatory ad-gate wait has elapsed."""

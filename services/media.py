@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import ast
 import base64
+import ctypes
 import gc
 import json
 import os
 import re
 import shutil
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -361,14 +363,38 @@ def _sanitize_filename(name: str, ext: str) -> str:
     return f"{clean[:80]}.{ext}"
 
 
+_MEDIA_SEMAPHORE = threading.Semaphore(1)
+
+
+def _trim_process_memory() -> None:
+    """Release freed Python/C heap arenas back to the OS on Linux (helps stay under 512MB)."""
+    gc.collect()
+    if os.name == "posix":
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
 def normalize_url_for_mode(url: str, mode: str) -> str:
-    """Normalize mode-specific URLs (e.g. strip tracking query params on Shorts/Reels)."""
+    """Normalize mode-specific URLs (strip tracking query params on Shorts/Reels/Watch/youtu.be)."""
     cleaned = (url or "").strip()
     if not cleaned:
         return ""
     parsed = urlparse(cleaned)
     host = (parsed.hostname or "").lower()
     path = parsed.path or "/"
+    if mode == "youtube_video":
+        if host in YOUTU_BE_HOSTS:
+            video_id = path.strip("/").split("/")[0]
+            return f"https://www.youtube.com/watch?v={video_id}"
+        if host in YOUTUBE_VIDEO_HOSTS and path == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [""])[0].strip()
+            if video_id:
+                return f"https://www.youtube.com/watch?v={video_id}"
+        if host in YOUTUBE_VIDEO_HOSTS and EMBED_OR_LIVE_RE.match(path):
+            video_id = path.strip("/").split("/")[1]
+            return f"https://www.youtube.com/watch?v={video_id}"
     if mode == "youtube_shorts" and host in YOUTUBE_SHORT_HOSTS and SHORTS_PATH_RE.match(path):
         short_id = path.strip("/").split("/")[1]
         return f"https://www.youtube.com/shorts/{short_id}"
@@ -410,10 +436,11 @@ def fetch_media_info(url: str, mode: str) -> dict:
         }
     )
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(normalized_url, download=False)
+        with _MEDIA_SEMAPHORE:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(normalized_url, download=False)
     finally:
-        gc.collect()
+        _trim_process_memory()
 
     if not info:
         raise ValueError("Unable to extract video metadata from the provided URL.")
@@ -459,6 +486,7 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
 
     if format_id == "mp4_720":
         base_opts["format"] = (
+            "best[height<=720][ext=mp4][vcodec!=none][acodec!=none]/"
             "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
             "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
         )
@@ -467,6 +495,7 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
 
     if format_id == "mp4_360":
         base_opts["format"] = (
+            "best[height<=360][ext=mp4][vcodec!=none][acodec!=none]/"
             "bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/"
             "bestvideo[height<=360]+bestaudio/best[height<=360]/best"
         )
@@ -475,8 +504,9 @@ def _build_download_ydl_opts(job_dir: Path, format_id: str, ffmpeg_path: str) ->
 
     if format_id == "mp4_best":
         base_opts["format"] = (
+            "best[ext=mp4][vcodec!=none][acodec!=none][height<=1080]/"
             "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/"
-            "bestvideo[height<=1080]+bestaudio/best[ext=mp4]/best"
+            "best[ext=mp4]/best"
         )
         base_opts["merge_output_format"] = "mp4"
         return base_opts, "mp4", "video/mp4"
@@ -511,8 +541,9 @@ def download_to_temp(url: str, mode: str, format_id: str, title_hint: str = "") 
     try:
         normalized_url = normalize_url_for_mode(url, mode)
         ydl_opts, expected_ext, mimetype = _build_download_ydl_opts(job_dir, format_id, ffmpeg_path)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(normalized_url, download=True)
+        with _MEDIA_SEMAPHORE:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(normalized_url, download=True)
 
         resolved_title = (info or {}).get("title") or title_hint or "linkmaster_media"
         download_filename = _sanitize_filename(resolved_title, expected_ext)
@@ -530,4 +561,4 @@ def download_to_temp(url: str, mode: str, format_id: str, title_hint: str = "") 
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
     finally:
-        gc.collect()
+        _trim_process_memory()

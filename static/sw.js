@@ -1,4 +1,4 @@
-const CACHE_NAME = "linkmaster-static-v2";
+const CACHE_NAME = "linkmaster-static-v3";
 const ICON_ASSETS = [
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png"

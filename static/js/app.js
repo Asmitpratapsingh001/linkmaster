@@ -306,58 +306,94 @@
     link.remove();
   }
 
-  async function finalizeDownload(token) {
-    adHelperText.textContent = "Processing and merging media with FFmpeg. Your download will start automatically...";
-    const maxAttempts = 3;
-    let lastError = "Could not prepare download.";
+  async function fetchWithRetry(url, options, maxAttempts = 3) {
+    let lastData = null;
+    let lastResp = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
-        const resp = await fetch("/api/download/prepare", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token }),
-        });
+        const resp = await fetch(url, options);
         const data = await parseJsonResponse(resp);
         const isTransient = [502, 503, 504].includes(resp.status) || Boolean(data._nonJson);
-
-        if (resp.ok && data.download_url) {
-          adLocked = false;
-          adModalTitle.textContent = "Download Ready";
-          adHelperText.textContent = "Your file download has started automatically.";
-          fallbackDownloadLink.href = data.download_url;
-          if (data.filename) {
-            fallbackDownloadLink.download = data.filename;
-          }
-          adReadyActions.hidden = false;
-          triggerHiddenDownload(data.download_url, data.filename);
-          return;
-        }
-
-        lastError = data.error || `Server error (HTTP ${resp.status}).`;
         if (isTransient && attempt < maxAttempts) {
-          adHelperText.textContent = `Server is finishing media processing, retrying (${attempt}/${maxAttempts - 1})...`;
           await new Promise((resolve) => setTimeout(resolve, 1500));
           continue;
         }
-        break;
+        return { resp, data };
       } catch (err) {
-        lastError = err.message || "Network error preparing download.";
+        lastResp = null;
+        lastData = { error: err.message || "Network error." };
         if (attempt < maxAttempts) {
-          adHelperText.textContent = `Connection interrupted, retrying (${attempt}/${maxAttempts - 1})...`;
           await new Promise((resolve) => setTimeout(resolve, 1500));
           continue;
         }
       }
     }
+    return { resp: lastResp, data: lastData || { error: "Network error." } };
+  }
 
-    adLocked = false;
-    adModalTitle.textContent = "Download Error";
-    adHelperText.textContent = "We could not complete your download.";
-    adErrorText.textContent = lastError;
-    adErrorText.hidden = false;
-    adReadyActions.hidden = false;
-    fallbackDownloadLink.hidden = true;
+  async function finalizeDownload(token) {
+    adHelperText.textContent = "Processing media on server. Your download will start automatically...";
+    try {
+      const { resp, data } = await fetchWithRetry(
+        "/api/download/prepare",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        },
+        3
+      );
+
+      if (!resp || !resp.ok) {
+        throw new Error(data.error || "Could not start download job.");
+      }
+
+      let readyData = data;
+      if (data.status !== "ready" || !data.download_url) {
+        const jobId = data.job_id;
+        if (!jobId) {
+          throw new Error(data.error || "Missing download job ID.");
+        }
+        const pollDeadline = Date.now() + 115000;
+        while (Date.now() < pollDeadline) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const poll = await fetchWithRetry(`/api/download/status/${encodeURIComponent(jobId)}`, { method: "GET" }, 3);
+          if (!poll.resp || !poll.resp.ok) {
+            throw new Error(poll.data.error || "Could not check download status.");
+          }
+          if (poll.data.status === "ready" && poll.data.download_url) {
+            readyData = poll.data;
+            break;
+          }
+          if (poll.data.status === "error") {
+            throw new Error(poll.data.error || "Failed to prepare download.");
+          }
+        }
+      }
+
+      if (!readyData.download_url) {
+        throw new Error("Download preparation timed out. Please try again.");
+      }
+
+      adLocked = false;
+      adModalTitle.textContent = "Download Ready";
+      adHelperText.textContent = "Your file download has started automatically.";
+      fallbackDownloadLink.href = readyData.download_url;
+      if (readyData.filename) {
+        fallbackDownloadLink.download = readyData.filename;
+      }
+      adReadyActions.hidden = false;
+      triggerHiddenDownload(readyData.download_url, readyData.filename);
+    } catch (err) {
+      adLocked = false;
+      adModalTitle.textContent = "Download Error";
+      adHelperText.textContent = "We could not complete your download.";
+      adErrorText.textContent = err.message || "Unexpected error preparing download.";
+      adErrorText.hidden = false;
+      adReadyActions.hidden = false;
+      fallbackDownloadLink.hidden = true;
+    }
   }
 
   async function handleDownloadClick(fmt) {

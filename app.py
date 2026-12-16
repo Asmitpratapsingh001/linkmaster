@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 import urllib.request
+import uuid
 from urllib.parse import quote, urlparse
 
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory, stream_with_context
@@ -151,9 +153,31 @@ def api_download_init():
     return jsonify(issued), 200
 
 
+def _run_prepare_job(entry) -> None:
+    """Background worker that downloads/merges media for an unlocked download token."""
+    try:
+        job_dir, file_path, filename, mimetype = download_to_temp(
+            url=entry.url,
+            mode=entry.mode,
+            format_id=entry.format_id,
+            title_hint=entry.title,
+        )
+        with entry.lock:
+            entry.prepared_dir = job_dir
+            entry.prepared_file = file_path
+            entry.prepared_filename = filename
+            entry.prepared_mimetype = mimetype
+            entry.job_status = "ready"
+            entry.job_error = None
+    except Exception as exc:
+        with entry.lock:
+            entry.job_status = "error"
+            entry.job_error = str(exc).strip() or "Failed to prepare download."
+
+
 @app.route("/api/download/prepare", methods=["POST"])
 def api_download_prepare():
-    """Prepare the merged file on the server ONLY after the 10-second ad gate has elapsed."""
+    """Start async media preparation ONLY after the 10-second ad gate has elapsed."""
     payload = request.get_json(silent=True) or {}
     token = (payload.get("token") or "").strip()
 
@@ -163,34 +187,53 @@ def api_download_prepare():
 
     with entry.lock:
         if entry.prepared_file and os.path.isfile(entry.prepared_file):
+            if not entry.job_id:
+                entry.job_id = uuid.uuid4().hex
+            entry.job_status = "ready"
             return jsonify(
                 {
+                    "job_id": entry.job_id,
+                    "status": "ready",
                     "ready": True,
                     "download_url": f"/api/download?token={quote(token)}",
                     "filename": entry.prepared_filename,
                 }
             ), 200
 
-        try:
-            job_dir, file_path, filename, mimetype = download_to_temp(
-                url=entry.url,
-                mode=entry.mode,
-                format_id=entry.format_id,
-                title_hint=entry.title,
-            )
-            entry.prepared_dir = job_dir
-            entry.prepared_file = file_path
-            entry.prepared_filename = filename
-            entry.prepared_mimetype = mimetype
+        if entry.job_status == "processing" and entry.job_id:
+            return jsonify({"job_id": entry.job_id, "status": "processing"}), 202
+
+        entry.job_id = uuid.uuid4().hex
+        entry.job_status = "processing"
+        entry.job_error = None
+        job_id = entry.job_id
+
+    worker = threading.Thread(target=_run_prepare_job, args=(entry,), daemon=True)
+    worker.start()
+    return jsonify({"job_id": job_id, "status": "processing"}), 202
+
+
+@app.route("/api/download/status/<job_id>", methods=["GET"])
+def api_download_status(job_id: str):
+    """Poll background preparation job status."""
+    entry = token_store.get_by_job_id(job_id)
+    if entry is None:
+        return jsonify({"status": "error", "error": "Download job expired or not found."}), 404
+
+    with entry.lock:
+        if entry.job_status == "ready" and entry.prepared_file and os.path.isfile(entry.prepared_file):
             return jsonify(
                 {
+                    "job_id": job_id,
+                    "status": "ready",
                     "ready": True,
-                    "download_url": f"/api/download?token={quote(token)}",
-                    "filename": filename,
+                    "download_url": f"/api/download?token={quote(entry.token)}",
+                    "filename": entry.prepared_filename,
                 }
             ), 200
-        except Exception as exc:
-            return jsonify({"error": f"Failed to prepare download: {exc}"}), 500
+        if entry.job_status == "error":
+            return jsonify({"job_id": job_id, "status": "error", "error": entry.job_error or "Preparation failed."}), 200
+        return jsonify({"job_id": job_id, "status": "processing"}), 200
 
 
 @app.route("/api/download", methods=["GET"])

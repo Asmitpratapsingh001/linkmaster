@@ -87,8 +87,16 @@ def test_ad_gate_blocks_early_download_and_cleans_up_temp_files(client, tmp_path
                 return_value=(str(job_dir), str(media_file), "Sample_Video.mp4", "video/mp4"),
             ):
                 prep_resp = client.post("/api/download/prepare", json={"token": token})
-                assert prep_resp.status_code == 200
-                assert prep_resp.get_json()["ready"] is True
+                assert prep_resp.status_code == 202
+                job_id = prep_resp.get_json()["job_id"]
+
+                for _ in range(20):
+                    status_resp = client.get(f"/api/download/status/{job_id}")
+                    assert status_resp.status_code == 200
+                    status_data = status_resp.get_json()
+                    if status_data["status"] == "ready":
+                        break
+                assert status_data["ready"] is True
 
                 dl_resp = client.get(f"/api/download?token={token}")
                 assert dl_resp.status_code == 200
